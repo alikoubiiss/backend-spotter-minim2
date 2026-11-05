@@ -15,6 +15,7 @@ const { swagger: refreshInput } = j2s(Schemas.auth.refresh);
 const { swagger: userInput } = j2s(Schemas.user.create);
 const { swagger: exerciseInput } = j2s(Schemas.exercise.create);
 const { swagger: workoutInput } = j2s(Schemas.workout.create);
+const { swagger: workoutChangeInput } = j2s(Schemas.workoutChange.create);
 
 // Lo que devuelve la API no es igual a lo que se envía: lleva el _id, las fechas que
 // pone MongoDB y las marcas del borrado lógico, que no se envían nunca en el body.
@@ -41,6 +42,36 @@ const workoutSchema = { type: 'object', properties: { ...storedFields, ...workou
 const populatedWorkoutSchema = {
     type: 'object',
     properties: { ...storedFields, ...workoutInput.properties, exercises: { type: 'array', items: exerciseSchema } }
+};
+
+// Una entrada del historial: el subdocumento de cada cambio lleva campo, orden, valor anterior, valor nuevo y fecha.
+// La rutina y el autor salen ya resueltos (populate) en las respuestas.
+const workoutChangeSchema = {
+    type: 'object',
+    properties: {
+        ...storedFields,
+        workout: { type: 'object', properties: { _id: { type: 'string' }, name: { type: 'string' }, dayOfWeek: { type: 'string' }, isDeleted: { type: 'boolean' } } },
+        author: { type: 'object', properties: { _id: { type: 'string' }, name: { type: 'string' }, email: { type: 'string' }, role: { type: 'string' } } },
+        action: { type: 'string', enum: ['UPDATE', 'DELETE', 'REVERT'] },
+        reason: { type: 'string' },
+        changes: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    field: { type: 'string', enum: ['name', 'description', 'dayOfWeek', 'exercises', 'isDeleted'] },
+                    order: { type: 'integer' },
+                    oldValue: { description: 'Valor anterior (texto, lista de ids o booleano según el campo)' },
+                    newValue: { description: 'Valor nuevo (texto, lista de ids o booleano según el campo)' },
+                    changedAt: { type: 'string', format: 'date-time' }
+                }
+            }
+        },
+        reverted: { type: 'boolean' },
+        revertedAt: { type: 'string', format: 'date-time', nullable: true },
+        revertedBy: { type: 'object', nullable: true },
+        revertOf: { type: 'string', nullable: true }
+    }
 };
 
 // Ejemplos que se ven en la página de Swagger, con datos del dominio del gimnasio
@@ -117,6 +148,7 @@ const swaggerDocument = swaggerJsdoc({
             { name: 'Auth', description: 'Registro, login y renovación del token' },
             { name: 'Exercises', description: 'Ejercicios del gimnasio' },
             { name: 'Workouts', description: 'Rutinas, con los ejercicios que las forman' },
+            { name: 'WorkoutChanges', description: 'Historial de cambios (auditoría) de las rutinas y reversión por un admin' },
             { name: 'Users', description: 'Usuarios del backoffice' }
         ],
         // Por defecto todas las rutas piden el token (el candado de Swagger).
@@ -137,7 +169,9 @@ const swaggerDocument = swaggerJsdoc({
                 ExerciseInput: exerciseInput,
                 Exercise: exerciseSchema,
                 WorkoutInput: workoutInput,
-                Workout: workoutSchema
+                Workout: workoutSchema,
+                WorkoutChangeInput: workoutChangeInput,
+                WorkoutChange: workoutChangeSchema
             },
             responses: {
                 LoginOk: okResponse(

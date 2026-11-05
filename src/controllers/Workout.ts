@@ -51,7 +51,7 @@ const updateWorkout = async (req: Request<{ workoutId: string }>, res: Response,
 
     try {
         // Pasamos al servicio el ID de la rutina y los nuevos datos
-        const workout = await WorkoutService.updateWorkout(workoutId, req.body);
+        const workout = await WorkoutService.updateWorkout(workoutId, req.body, req.user!.id);
 
         // Comprobamos si se ha encontrado y actualizado la rutina
         if (workout) {
@@ -87,7 +87,7 @@ const listWorkouts = async (req: Request, res: Response, next: NextFunction) => 
 // Borrado logico de varios rutinas a la vez: recibe { ids: [...] } y devuelve cuantos se han borrado
 const softDeleteManyWorkouts = async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const deleted = await WorkoutService.softDeleteManyWorkouts(req.body.ids);
+        const deleted = await WorkoutService.softDeleteManyWorkouts(req.body.ids, req.user!.id);
         res.status(200).json({ deleted });
     } catch (error) {
         next(error);
@@ -108,7 +108,7 @@ const hardDeleteManyWorkouts = async (req: Request, res: Response, next: NextFun
 // Función para el borrado lógico: marca la rutina como borrada (isDeleted) sin quitarla de la base de datos
 const softDeleteWorkout = async (req: Request<{ workoutId: string }>, res: Response, next: NextFunction) => {
     try {
-        const workout = await WorkoutService.softDeleteWorkout(req.params.workoutId);
+        const workout = await WorkoutService.softDeleteWorkout(req.params.workoutId, req.user!.id);
 
         if (workout) {
             // 204: se ha hecho y no hay nada que devolver

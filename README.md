@@ -74,6 +74,14 @@ Todo salvo `/auth/*`, `/ping` y `/api-docs` pide el token en la cabecera `Author
 | PUT | `/workouts/:workoutId` | `ADMIN` | Actualiza la rutina; devuelve `{ workout }` y 404 si no existe o está borrada |
 | DELETE | `/workouts/:workoutId` | `ADMIN` | Borrado lógico (`isDeleted`): 204 o 404 |
 | DELETE | `/workouts/:workoutId/hard` | `ADMIN` | Borrado definitivo de la base de datos: 204 o 404 |
+| GET | `/workout-changes` | cualquier sesión | Historial de cambios paginado, con `populate` de rutina y autor. Filtros combinables: `search`, `workout`, `author`, `action`, `reverted`, `from`, `to`. Un `ADMIN` ve todo; el resto, solo lo suyo |
+| GET | `/workout-changes/workout/:workoutId` | cualquier sesión | Historial de una rutina (mismos parámetros). 404 si la rutina no existe |
+| GET | `/workout-changes/:changeId` | autor o `ADMIN` | Una entrada del historial. 403 si es de otro usuario |
+| POST | `/workout-changes` | cualquier sesión | Registra a mano un cambio sobre una rutina. El autor sale del token: 201 `{ change }` |
+| PUT | `/workout-changes/:changeId` | autor o `ADMIN` | Edita el motivo (`reason`) de la entrada. 403 si no eres el autor |
+| POST | `/workout-changes/:changeId/revert` | `ADMIN` | **Revierte** el cambio: devuelve la rutina a su valor anterior. 409 si ya estaba revertido o la rutina cambió después |
+| DELETE | `/workout-changes/:changeId` | autor o `ADMIN` | Borrado lógico de la entrada: 204 o 404 |
+| DELETE | `/workout-changes/:changeId/hard` | autor o `ADMIN` | Borrado definitivo de la entrada: 204 o 404 |
 | GET | `/ping` | cualquiera | Healthcheck: `{ hello: 'world' }` |
 
 ### Quién ve qué
@@ -101,6 +109,49 @@ Los cuerpos que se envían:
   envía como lista de ids de ejercicio y se devuelve como lista de objetos `Exercise` completos al leer por id.
 - **Usuarios**: `name`, `email`, `password` (8 caracteres como mínimo) y `role` (`ADMIN` o `USER`).
 
+## Historial de cambios y reversión (Ejercicio tipo 3)
+
+### Justificación de la entidad elegida
+Para implementar el registro de auditoría y reversión se ha elegido la entidad **`Workout` (rutina)**:
+- Es una entidad existente del proyecto diferente a `User`.
+- Dispone de diversos tipos de datos: texto (`name`, `description`), enumerados (`dayOfWeek`), arrays de referencias a otros documentos (`exercises`) y borrado lógico (`isDeleted`).
+- Cuenta con operaciones de modificación (`PUT`) y borrado sobre las que resulta coherente auditar cambios y permitir a un administrador restaurar valores previos.
+
+### Modelo `WorkoutChange` ([src/models/WorkoutChange.ts](src/models/WorkoutChange.ts))
+- `workout`: referencia a la rutina modificada (`ref: 'Workout'`).
+- `author`: referencia al usuario autor (`ref: 'User'`). Se obtiene siempre de la sesión JWT (`req.user.id`) y nunca del body (si se envía en el body, se rechaza con 422).
+- `action`: tipo de acción (`UPDATE`, `DELETE`, `REVERT`).
+- `reason`: motivo opcional del cambio (máximo 200 caracteres).
+- `changes`: array de subdocumentos con los detalles del cambio:
+  - `field`: campo modificado (`name`, `description`, `dayOfWeek`, `exercises`, `isDeleted`).
+  - `order`: número de orden del cambio dentro de la operación.
+  - `oldValue` y `newValue`: valores anterior y nuevo (tipo Mixed según el campo).
+  - `changedAt`: fecha del cambio.
+- `reverted`, `revertedAt`, `revertedBy`: marcas de reversión.
+- `revertOf`: en entradas de tipo `REVERT`, referencia a la entrada revertida.
+- `isDeleted`, `deletedAt`: soporte para borrado lógico del propio registro.
+
+### Funcionamiento de la auditoría
+- **Auditoría automática:** En cada `PUT /workouts/:id` (`WorkoutService.updateWorkout`), se comparan los valores de la rutina antes y después de guardar mediante `diffWorkout`. Solo se registran los campos modificados efectivamente (ignorando peticiones sin cambios). Se compara contra los valores ya guardados en MongoDB para evitar desajustes provocados por el `trim` de Mongoose. El borrado lógico simple y múltiple también genera entradas con el cambio de `isDeleted`.
+- **Auditoría manual:** Mediante `POST /workout-changes` es posible registrar manualmente un cambio sobre una rutina existente.
+
+### Lógica de reversión (`POST /workout-changes/:changeId/revert`)
+Permite a un usuario con rol `ADMIN` restaurar los valores que tenía la rutina antes de una modificación. Reglas de negocio (devuelve **409 Conflict** si no se cumplen):
+1. La entrada no debe estar previamente revertida.
+2. Cada campo modificado debe conservar el valor resultante de ese cambio; si ha habido modificaciones posteriores sobre ese campo, debe revertirse primero el cambio más reciente.
+3. Si la rutina está borrada lógicamente, solo se puede revertir la entrada que provocó el borrado.
+4. Si el nombre antiguo a restaurar ya está en uso por otra rutina activa, el índice único de MongoDB devuelve conflicto (409).
+
+Al revertir, los valores previos se aplican sobre la rutina (`workout.save()`), la entrada se marca como revertida y se inserta una **nueva entrada de tipo `REVERT`** con los valores invertidos, preservando la trazabilidad completa del historial.
+
+### Seguridad y permisos
+- Todas las rutas están protegidas con el middleware `VerifyToken` (401 sin token o expirado).
+- Solo el autor del registro o un `ADMIN` pueden consultar detalles (`GET /:id`), actualizar el motivo (`PUT /:id`) o eliminar (`DELETE /:id`).
+- La reversión (`POST /:id/revert`) está reservada exclusivamente a administradores (403 para usuarios estándar).
+- En el listado (`GET /workout-changes`), los administradores pueden consultar todas las entradas y filtrar por cualquier autor; los usuarios normales únicamente ven sus propios registros activos.
+
+Swagger disponible en: <http://localhost:1337/api-docs> (etiqueta **WorkoutChanges**).
+
 ## Estructura del proyecto
 
 ```
@@ -115,13 +166,13 @@ src/
   library/
     Logging.ts       Mensajes de consola con fecha y color (info, warning, error)
   routes/          El mapa de URLs: qué petición va a qué controlador
-    Auth.ts, Users.ts, Exercise.ts, Workout.ts
+    Auth.ts, Users.ts, Exercise.ts, Workout.ts, WorkoutChange.ts
   controllers/     Leen la petición (req), llaman al servicio y eligen la respuesta (res)
-    Auth.ts, Users.ts, Exercise.ts, Workout.ts
+    Auth.ts, Users.ts, Exercise.ts, Workout.ts, WorkoutChange.ts
   services/        Leen y escriben en la base de datos a través de los modelos. No saben que existe HTTP
-    AuthService.ts, UserService.ts, ExerciseService.ts, WorkoutService.ts
+    AuthService.ts, UserService.ts, ExerciseService.ts, WorkoutService.ts, WorkoutChangeService.ts
   models/          Esquemas de Mongoose: qué campos tiene cada documento y de qué tipo
-    User.ts, Exercise.ts, Workout.ts, Message.ts
+    User.ts, Exercise.ts, Workout.ts, WorkoutChange.ts, Message.ts
   middleware/      Lo que se ejecuta entre la ruta y el controlador
     VerifyToken.ts   Comprueba el token de la cabecera Authorization y deja el usuario en req.user (401)
     RequireRole.ts   Deja pasar solo a un rol concreto (403)
