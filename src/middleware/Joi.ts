@@ -5,6 +5,7 @@ import { NextFunction, Request, Response } from 'express';
 import { EXERCISE_CATEGORIES,  IExercise } from '../models/Exercise';
 import { DAYS_OF_WEEK,  IWorkout } from '../models/Workout';
 import { IUser, USER_ROLES } from '../models/User';
+import { CHANGE_ACTIONS } from '../models/WorkoutChange';
 
 // Funcion que se encarga de validar los datos que llegan en una petición
 // Recibe un esquema de Joi y comprueba que el body cumple sus condiciones
@@ -99,6 +100,20 @@ export const Schemas = {
             // Columnas por las que se pueden ordenar las rutinas
             ...sortQuery(['name', 'description', 'dayOfWeek'])
         }),
+        // Historial de cambios de rutinas: dos o mas filtros combinables en la misma ruta
+        workoutChange: Joi.object({
+            ...listQuery,
+            // Filtros combinables adicionales
+            workout: Joi.string().pattern(OBJECT_ID),
+            author: Joi.string().pattern(OBJECT_ID),
+            action: Joi.string().valid(...CHANGE_ACTIONS),
+            reverted: Joi.boolean(),
+            from: Joi.date().iso(),
+            to: Joi.date().iso().min(Joi.ref('from')),
+            // Por defecto lo mas reciente primero
+            sort: Joi.string().valid('createdAt', 'action'),
+            order: Joi.string().valid('asc', 'desc').default('desc')
+        }),
         user: Joi.object({
             ...listQuery,
             // Los usuarios solo se pueden ordenar por nombre
@@ -184,6 +199,46 @@ export const Schemas = {
             // El resto de campos son opcionales
             description: Joi.string().allow('').optional(),
             exercises: Joi.array().items(Joi.string().regex(OBJECT_ID))
+        })
+    },
+
+    // Validaciones del historial de cambios de rutinas.
+    // El autor no se acepta en el body: Joi rechaza cualquier campo que no este aqui (422)
+    workoutChange: {
+        create: Joi.object({
+            // Rutina sobre la que se registra el cambio
+            workout: Joi.string().pattern(OBJECT_ID).required().example('6ab3f2fe9c500204a7d5f8c1'),
+
+            reason: Joi.string().trim().max(200).allow('').example('Cambio de dia por falta de sala'),
+
+            // Cada cambio tiene que tener el tipo de valor que corresponde a su campo
+            changes: Joi.array()
+                .items(
+                    Joi.alternatives().try(
+                        Joi.object({ field: Joi.valid('name').required(), oldValue: Joi.string().trim().required(), newValue: Joi.string().trim().required() }),
+                        Joi.object({ field: Joi.valid('description').required(), oldValue: Joi.string().allow('').required(), newValue: Joi.string().allow('').required() }),
+                        Joi.object({
+                            field: Joi.valid('dayOfWeek').required(),
+                            oldValue: Joi.string().valid(...DAYS_OF_WEEK).required(),
+                            newValue: Joi.string().valid(...DAYS_OF_WEEK).required()
+                        }),
+                        Joi.object({
+                            field: Joi.valid('exercises').required(),
+                            oldValue: Joi.array().items(Joi.string().pattern(OBJECT_ID)).required(),
+                            newValue: Joi.array().items(Joi.string().pattern(OBJECT_ID)).required()
+                        }),
+                        Joi.object({ field: Joi.valid('isDeleted').required(), oldValue: Joi.boolean().required(), newValue: Joi.boolean().required() })
+                    )
+                )
+                .min(1)
+                .max(10)
+                .required()
+                .example([{ field: 'dayOfWeek', oldValue: 'MONDAY', newValue: 'TUESDAY' }])
+        }),
+
+        // Solo se puede editar el motivo; los cambios registrados no se tocan
+        update: Joi.object({
+            reason: Joi.string().trim().max(200).allow('').required().example('Motivo corregido')
         })
     },
 
