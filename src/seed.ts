@@ -4,6 +4,7 @@ import Logging from './library/Logging';
 import Exercise from './models/Exercise';
 import User from './models/User';
 import Workout from './models/Workout';
+import WorkoutChange from './models/WorkoutChange';
 import { exercisesSeed, usersSeed, workoutsSeed } from './seed-data';
 
 // Llena la base de datos con los datos de ejemplo de seed-data.ts.
@@ -26,7 +27,9 @@ const seed = async () => {
         const users = await User.deleteMany({});
         const exercises = await Exercise.deleteMany({});
         const workouts = await Workout.deleteMany({});
-        Logging.warning(`Borrados ${users.deletedCount} usuarios, ${exercises.deletedCount} ejercicios y ${workouts.deletedCount} rutinas`);
+        // El historial de cambios apunta a rutinas y usuarios, asi que se borra tambien para no dejar entradas huerfanas
+        const changes = await WorkoutChange.deleteMany({});
+        Logging.warning(`Borrados ${users.deletedCount} usuarios, ${exercises.deletedCount} ejercicios, ${workouts.deletedCount} rutinas y ${changes.deletedCount} entradas del historial`);
     }
 
     const usersInDb = await User.countDocuments();

@@ -1,6 +1,7 @@
 import mongoose, { HydratedDocument } from 'mongoose';
 import Workout, { DayOfWeek, IWorkout } from '../models/Workout';
 import { buildPageInfo, buildSort, escapeRegex, getSkip } from '../utils/pagination';
+import { diffWorkout, recordChange } from './WorkoutChangeService';
 
 // Datos necesarios para crear una rutina.
 // El nombre y el dia de la semana son obligatorios; la descripcion y los ejercicios
@@ -50,16 +51,28 @@ export const getWorkoutById = (workoutId: string, isAdmin: boolean): Promise<Wor
 
 // Borrado logico: la rutina sigue en la base de datos, pero marcada como borrada.
 // Deja de salir en los listados y su nombre queda libre. Devuelve null si no existe o ya estaba borrada.
-export const softDeleteWorkout = (workoutId: string): Promise<WorkoutDocument | null> => {
+export const softDeleteWorkout = async (workoutId: string, authorId: string): Promise<WorkoutDocument | null> => {
 
-    return Workout.findOneAndUpdate({ _id: workoutId, isDeleted: false }, { isDeleted: true, deletedAt: new Date() }, { new: true });
+    const workout = await Workout.findOneAndUpdate({ _id: workoutId, isDeleted: false }, { isDeleted: true, deletedAt: new Date() }, { new: true });
+
+    // Dejamos constancia en el historial de cambios (auditoria) de que se ha borrado
+    if (workout) {
+        await recordChange(workout._id, authorId, 'DELETE', [{ field: 'isDeleted', oldValue: false, newValue: true }]);
+    }
+
+    return workout;
 
 };
 
 // Borrado logico de varias rutinas a la vez. Devuelve cuantas se han borrado.
-export const softDeleteManyWorkouts = async (ids: string[]): Promise<number> => {
+export const softDeleteManyWorkouts = async (ids: string[], authorId: string): Promise<number> => {
 
-    const result = await Workout.updateMany({ _id: { $in: ids }, isDeleted: false }, { isDeleted: true, deletedAt: new Date() });
+    // Buscamos antes cuales se van a borrar de verdad para poder registrarlas en el historial
+    const toDelete = await Workout.find({ _id: { $in: ids }, isDeleted: false }).select('_id');
+
+    const result = await Workout.updateMany({ _id: { $in: toDelete.map((workout) => workout._id) } }, { isDeleted: true, deletedAt: new Date() });
+
+    await Promise.all(toDelete.map((workout) => recordChange(workout._id, authorId, 'DELETE', [{ field: 'isDeleted', oldValue: false, newValue: true }])));
 
     return result.modifiedCount;
 
@@ -82,8 +95,17 @@ export const hardDeleteWorkout = (workoutId: string): Promise<WorkoutDocument | 
 
 };
 
-// Funcion que se encarga de actualizar una rutina
-export const updateWorkout = (workoutId: string, data: UpdateWorkoutInput): Promise<WorkoutDocument | null> => {
+// Funcion que se encarga de actualizar una rutina.
+// Ademas de guardar los datos, registra en el historial (WorkoutChange) que campos han cambiado,
+// con su valor anterior y el nuevo, y quien lo ha hecho (authorId, que sale del token).
+export const updateWorkout = async (workoutId: string, data: UpdateWorkoutInput, authorId: string): Promise<WorkoutDocument | null> => {
+
+    // Leemos la rutina antes de tocarla para poder comparar. Si esta borrada o no existe devolvemos null (404)
+    const before = await Workout.findOne({ _id: workoutId, isDeleted: false });
+
+    if (!before) {
+        return null;
+    }
 
     // Copiamos los datos recibidos y convertimos los ejercicios a ObjectId dentro
     // del propio payload de actualizacion.
@@ -97,7 +119,17 @@ export const updateWorkout = (workoutId: string, data: UpdateWorkoutInput): Prom
     // Actualizamos la rutina filtrando isDeleted: false para que una rutina borrada
     // logicamente no se pueda actualizar (devolvera null y el controlador respondera 404).
     // Con new: true devolvemos el documento actualizado.
-    return Workout.findOneAndUpdate({ _id: workoutId, isDeleted: false }, updates, { new: true });
+    const workout = await Workout.findOneAndUpdate({ _id: workoutId, isDeleted: false }, updates, { new: true });
+
+    // Solo se guarda una entrada si algo ha cambiado de verdad. Se compara con la rutina ya guardada
+    // para registrar los valores reales (por ejemplo, sin los espacios que Mongoose recorta)
+    if (workout) {
+        const changes = diffWorkout(before.toObject() as unknown as Record<string, unknown>, workout.toObject() as unknown as Record<string, unknown>, Object.keys(data));
+        // console.log('diffs workout:', changes);
+        await recordChange(workout._id, authorId, 'UPDATE', changes);
+    }
+
+    return workout;
 
 };
 
